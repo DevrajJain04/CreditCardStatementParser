@@ -19,6 +19,14 @@ ISSUER_MAP: Dict[str, str] = {
     "Miles & More Credit Card": "deutsche",
 }
 
+REQUIRED_FIELDS = [
+    "card_last4",
+    "statement_period",
+    "payment_due_date",
+    "total_balance",
+    "minimum_due",
+]
+
 
 def identify_issuer(text: str) -> str:
     logger.debug("identify_issuer: text_length=%d", len(text))
@@ -74,15 +82,12 @@ def _parse_with_module(text: str, module) -> Dict[str, Optional[str]]:
     return result
 
 
+def _missing_required_fields(data: Dict[str, Optional[str]]) -> list[str]:
+    return [k for k in REQUIRED_FIELDS if data.get(k) in (None, "")]
+
+
 def _has_missing_fields(data: Dict[str, Optional[str]]) -> bool:
-    required = [
-        "card_last4",
-        "statement_period",
-        "payment_due_date",
-        "total_balance",
-        "minimum_due",
-    ]
-    missing = [k for k in required if data.get(k) in (None, "")]
+    missing = _missing_required_fields(data)
     if missing:
         logger.warning("Missing fields detected: %s", ", ".join(missing))
     else:
@@ -199,11 +204,30 @@ def _parse_text(text: str) -> Dict[str, Optional[str]]:
         parsed = _parse_with_module(text, module)
         data.update(parsed)
 
-    if _has_missing_fields(data):
+    missing_before = _missing_required_fields(data)
+    if missing_before:
+        logger.warning("Missing fields detected: %s", ", ".join(missing_before))
+        previous_values = {k: data.get(k) for k in REQUIRED_FIELDS}
         data = _fallback_llm(text, data)
-        data["source"] = "llm" if _has_missing_fields({k: data[k] for k in [
-            "card_last4","statement_period","payment_due_date","total_balance","minimum_due"
-        ]}) is False else "mixed"
+        missing_after = _missing_required_fields(data)
+        filled_fields = [
+            k
+            for k in REQUIRED_FIELDS
+            if data.get(k) and data.get(k) != previous_values.get(k)
+        ]
+
+        if filled_fields:
+            logger.info("LLM provided values for: %s", ", ".join(filled_fields))
+            data["source"] = "llm" if not missing_after else "mixed"
+        else:
+            logger.info("LLM fallback inactive or returned no new values")
+
+        if missing_after:
+            logger.warning("Missing fields remain after fallback: %s", ", ".join(missing_after))
+        else:
+            logger.info("All required fields present")
+    else:
+        logger.info("All required fields present; LLM fallback not required")
 
     logger.info("parse_text complete: issuer=%s source=%s", data.get("issuer"), data.get("source"))
     return data

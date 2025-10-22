@@ -15,3 +15,7 @@
 /frontend/test/
 logs/app.log
 logs/app.log
+hey.txt
+
+# cache files
+__pycache__/
