@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+pdfplumber
+PyPDF2
+pydantic>=2
+python-dotenv
+google-genai
+
