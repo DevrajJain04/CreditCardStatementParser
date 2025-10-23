@@ -61,11 +61,11 @@ class GeminiNERService:
         response = self.client.models.generate_content(
             model="gemini-2.5-flash",
             contents=[prompt],
-            config={
+            generation_config={
                 "temperature": 0,
-                "response_mime_type": "application/json",
-                "response_schema": self.response_schema,
             },
+            response_mime_type="application/json",
+            response_schema=self.response_schema,
         )
 
         # Extract the raw JSON string from the response across possible SDK shapes

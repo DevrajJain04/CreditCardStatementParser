@@ -1,10 +1,11 @@
 import json
 import importlib
-from typing import Dict, Optional, IO, Any
+from typing import Dict, Optional, IO, Any, List
 import logging
-
+from dotenv import load_dotenv
 import pdfplumber
 
+load_dotenv()
 logger = logging.getLogger(__name__)
 
 # Lightweight issuer mapping and detection
@@ -26,6 +27,56 @@ REQUIRED_FIELDS = [
     "total_balance",
     "minimum_due",
 ]
+
+FIELD_PATTERNS: Dict[str, List[str]] = {
+    "card_last4": [
+        "account number",
+        "account ending",
+        "acct #",
+        "card number",
+        "card ending",
+        "kartennummer",
+        "servicekarten",
+        "kreditkarte",
+    ],
+    "statement_period": [
+        "statement period",
+        "billing period",
+        "cycle date",
+        "opening/closing date",
+        "abrechnungszeitraum",
+        "abrechnung",
+        "periode",
+    ],
+    "payment_due_date": [
+        "payment due date",
+        "payment due",
+        "due date",
+        "due by",
+        "fällig",
+        "fälligen",
+        "fälligkeitsdatum",
+    ],
+    "total_balance": [
+        "new balance",
+        "total balance",
+        "balance due",
+        "amount due",
+        "total amount due",
+        "zu zahlender betrag",
+        "gesamtbetrag",
+    ],
+    "minimum_due": [
+        "minimum payment due",
+        "minimum due",
+        "min. due",
+        "minimum amount due",
+        "mindestzahlungsbetrag",
+        "mindestens zu zahlen",
+    ],
+}
+
+LLM_CONTEXT_MAX_CHARS = 6000
 
 
 def identify_issuer(text: str) -> str:
@@ -82,6 +133,36 @@ def _parse_with_module(text: str, module) -> Dict[str, Optional[str]]:
     return result
 
 
+def _build_llm_context(text: str, fields: List[str]) -> str:
+    lines = text.splitlines()
+    if not lines:
+        return text[:LLM_CONTEXT_MAX_CHARS]
+
+    fields_to_scan = fields or REQUIRED_FIELDS
+    relevant_indices = set()
+
+    for field in fields_to_scan:
+        patterns = FIELD_PATTERNS.get(field, [])
+        if not patterns:
+            continue
+        for idx, line in enumerate(lines):
+            lower_line = line.lower()
+            if any(pattern in lower_line for pattern in patterns):
+                for offset in range(-2, 3):
+                    rel_idx = idx + offset
+                    if 0 <= rel_idx < len(lines):
+                        relevant_indices.add(rel_idx)
+
+    if not relevant_indices:
+        return text[:LLM_CONTEXT_MAX_CHARS]
+
+    selected_lines = [lines[i] for i in sorted(relevant_indices)]
+    snippet = "\n".join(selected_lines).strip()
+    if len(snippet) > LLM_CONTEXT_MAX_CHARS:
+        snippet = snippet[:LLM_CONTEXT_MAX_CHARS]
+    return snippet or text[:LLM_CONTEXT_MAX_CHARS]
+
+
 def _missing_required_fields(data: Dict[str, Optional[str]]) -> list[str]:
     return [k for k in REQUIRED_FIELDS if data.get(k) in (None, "")]
 
@@ -98,15 +179,35 @@ def _has_missing_fields(data: Dict[str, Optional[str]]) -> bool:
 def _fallback_llm(text: str, data: Dict[str, Optional[str]]) -> Dict[str, Optional[str]]:
     """Fallback using a JSON-mode LLM. Uses Google Gemini via response_schema to avoid
     adding extra dependencies. Fills only missing fields and returns merged data."""
+    missing_fields = _missing_required_fields(data)
+    if not missing_fields:
+        logger.info("LLM fallback invoked with no missing fields; skipping")
+        return data
+
     try:
         from google import genai
         import os
 
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
+            logger.info("GEMINI_API_KEY not set; skipping LLM fallback")
             return data
 
-        logger.info("Invoking LLM fallback for missing fields")
+        context_snippet = _build_llm_context(text, missing_fields)
+        snippet_lines = context_snippet.count("\n") + 1 if context_snippet else 0
+        coverage_pct = (len(context_snippet) / max(1, len(text))) * 100
+
+        logger.info(
+            "Invoking LLM fallback for fields: %s",
+            ", ".join(missing_fields),
+        )
+        logger.debug(
+            "LLM context prepared: chars=%d lines=%d (~%.1f%% of original)",
+            len(context_snippet),
+            snippet_lines,
+            coverage_pct,
+        )
+
         client = genai.Client(api_key=api_key)
         response_schema = {
             "type": "object",
@@ -127,19 +228,20 @@ def _fallback_llm(text: str, data: Dict[str, Optional[str]]) -> Dict[str, Option
             ],
         }
 
+        missing_list = ", ".join(missing_fields)
         prompt = (
-            "Extract the following 5 fields from the provided credit card statement text:\n"
-            "1. Card last 4 digits\n2. Statement period\n3. Payment due date\n"
-            "4. Total balance\n5. Minimum payment due\n\n"
-            "Return ONLY a valid JSON object with these keys:\n"
-            "{\n  \"card_last4\": \"\",\n  \"statement_period\": \"\",\n  \"payment_due_date\": \"\",\n  \"total_balance\": \"\",\n  \"minimum_due\": \"\"\n}\n"
-            f"Text:\n<<<\n{text}\n>>>"
+            "Extract the following credit card statement fields from the provided text snippets.\n"
+            f"Fields to populate: {missing_list}. If a value is not present, return an empty string.\n"
+            "Respond with ONLY valid JSON using this exact shape:\n"
+            "{\n  \"card_last4\": \"\",\n  \"statement_period\": \"\",\n  \"payment_due_date\": \"\",\n  \"total_balance\": \"\",\n  \"minimum_due\": \"\"\n}\n\n"
+            "Use the snippets below and do not add commentary.\n"
+            f"Snippets:\n<<<\n{context_snippet}\n>>>"
         )
 
         logger.debug("Sending prompt to LLM: chars=%d", len(prompt))
         resp = client.models.generate_content(
             model="gemini-2.5-flash",
-            content=prompt,
+            contents=[prompt],
             config={
                 "temperature": 0,
                 "response_mime_type": "application/json",

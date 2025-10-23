@@ -13,9 +13,9 @@
 /frontend/pubspec.lock
 /frontend/README.md
 /frontend/test/
-logs/app.log
-logs/app.log
+logs
 hey.txt
-
+deutsche.pdf
+paperless_statements_chase_sample.pdf
 # cache files
 __pycache__/
