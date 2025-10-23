@@ -4,6 +4,7 @@ from typing import Dict, Optional, IO, Any, List
 import logging
 from dotenv import load_dotenv
 import pdfplumber
+import httpx
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -211,7 +212,6 @@ def _fallback_llm(text: str, data: Dict[str, Optional[str]]) -> Dict[str, Option
         client = genai.Client(api_key=api_key)
         response_schema = {
             "type": "object",
-            "additionalProperties": False,
             "properties": {
                 "card_last4": {"type": "string"},
                 "statement_period": {"type": "string"},
@@ -241,7 +241,7 @@ def _fallback_llm(text: str, data: Dict[str, Optional[str]]) -> Dict[str, Option
         logger.debug("Sending prompt to LLM: chars=%d", len(prompt))
         resp = client.models.generate_content(
             model="gemini-2.5-flash",
-            contents=[prompt],
+            contents=f"{prompt}",
             config={
                 "temperature": 0,
                 "response_mime_type": "application/json",
@@ -270,8 +270,19 @@ def _fallback_llm(text: str, data: Dict[str, Optional[str]]) -> Dict[str, Option
         if filled:
             logger.info("LLM filled missing fields: %s", ", ".join(filled))
         return data
+    except ImportError:
+        logger.warning("google.generativeai is not installed. Skipping LLM fallback.")
+        return data
     except Exception as e:
-        logger.exception("LLM fallback failed: %s", e)
+        # Capture network errors specifically for a cleaner log message.
+        if "Name or service not known" in str(e) or isinstance(e, httpx.ConnectError):
+            logger.warning(
+                "LLM fallback failed due to a network connection error. "
+                "Please check your internet connection and DNS settings."
+            )
+            logger.debug("Underlying network error: %s", e)
+        else:
+            logger.exception("LLM fallback failed: %s", e)
         return data
 
 

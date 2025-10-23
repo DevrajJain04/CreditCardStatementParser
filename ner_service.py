@@ -60,7 +60,7 @@ class GeminiNERService:
         logger.debug("Gemini prompt chars=%d", len(prompt))
         response = self.client.models.generate_content(
             model="gemini-2.5-flash",
-            contents=[prompt],
+            contents=f"{prompt}",
             generation_config={
                 "temperature": 0,
             },
